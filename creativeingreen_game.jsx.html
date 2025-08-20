@@ -1,0 +1,890 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Card, CardContent } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { Input } from "@/components/ui/input";
+import { motion, AnimatePresence } from "framer-motion";
+import jsPDF from "jspdf";
+
+// ------------------------------------------------------------
+// CREATIVEinGREEN Serious Game – Enhanced
+// - Animations with Framer Motion
+// - Win/Click/Error sounds (inline base64)
+// - Results screen + Certificate PDF export when both paths complete
+// - A3 builder uses inline SVG assets for a more "real" feel
+// ------------------------------------------------------------
+
+export default function CreativeInGreenGame() {
+  const [activePath, setActivePath] = useState<"A" | "B">("A");
+  const [progress, setProgress] = useState({ A: 0, B: 0 });
+  const [badges, setBadges] = useState<string[]>([]);
+  const [clears, setClears] = useState<Record<string, boolean>>({});
+  const [playerName, setPlayerName] = useState("");
+
+  // sounds
+  const sWin = useSound(WIN_BEEP);
+  const sClick = useSound(CLICK_BEEP);
+  const sError = useSound(ERROR_BEEP);
+
+  const missionsA = useMemo(() => buildMissionsA({ sWin, sError }), [sWin, sError]);
+  const missionsB = useMemo(() => buildMissionsB({ sWin, sError }), [sWin, sError]);
+
+  const paths: Record<string, Mission[]> = { A: missionsA, B: missionsB };
+
+  function onClear(path: "A" | "B", key: string, badge?: string) {
+    if (clears[key]) return; // prevent double award
+    setClears((c) => ({ ...c, [key]: true }));
+    setProgress((p) => ({ ...p, [path]: Math.min(100, p[path] + 100 / 7) }));
+    if (badge && !badges.includes(badge)) setBadges((b) => [...b, badge]);
+    sWin.play();
+  }
+
+  const allDone = progress.A >= 100 && progress.B >= 100;
+
+  return (
+    <div className="p-6 space-y-6">
+      <Header onClick={() => sClick.play()} />
+
+      <Tabs value={activePath} onValueChange={(v) => { setActivePath(v as any); sClick.play(); }}>
+        <TabsList asChild>
+          <motion.div layout className="inline-flex gap-2">
+            <TabsTrigger value="A">Path A: Sustainable UX/UI</TabsTrigger>
+            <TabsTrigger value="B">Path B: Creative Entrepreneurship</TabsTrigger>
+          </motion.div>
+        </TabsList>
+
+        <TabsContent value="A" asChild>
+          <motion.div layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
+            <MissionBoard missions={paths.A} path="A" progress={progress.A} clears={clears} onClear={onClear} onError={() => sError.play()} />
+          </motion.div>
+        </TabsContent>
+        <TabsContent value="B" asChild>
+          <motion.div layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
+            <MissionBoard missions={paths.B} path="B" progress={progress.B} clears={clears} onClear={onClear} onError={() => sError.play()} />
+          </motion.div>
+        </TabsContent>
+      </Tabs>
+
+      <StudioDashboard progress={progress} badges={badges} />
+
+      <ResultsPanel
+        visible
+        playerName={playerName}
+        setPlayerName={setPlayerName}
+        badges={badges}
+        progress={progress}
+        allDone={allDone}
+        onExport={() => exportCertificate({ playerName, badges, dateStr: new Date().toLocaleDateString() })}
+      />
+    </div>
+  );
+}
+
+function Header({ onClick }: { onClick: () => void }) {
+  return (
+    <motion.header layout className="flex flex-col gap-2" onClick={onClick}>
+      <motion.h1 layout className="text-3xl font-bold text-green-700">CREATIVEinGREEN Serious Game</motion.h1>
+      <motion.p layout className="text-gray-700">
+        Welcome to <b>GreenSpark Studios</b>! Complete missions in two tracks to
+        level up from <i>Novice Designer</i> → <i>Agile Collaborator</i> → <i>Sustainable Leader</i>.
+      </motion.p>
+    </motion.header>
+  );
+}
+
+function StudioDashboard({ progress, badges }: { progress: { A: number; B: number }; badges: string[] }) {
+  const stage = useMemo(() => {
+    const avg = (progress.A + progress.B) / 2;
+    if (avg >= 80) return "Sustainable Leader";
+    if (avg >= 40) return "Agile Collaborator";
+    return "Novice Designer";
+  }, [progress]);
+
+  return (
+    <Card className="mt-4">
+      <CardContent className="space-y-3 p-4">
+        <h2 className="font-semibold text-lg">Studio Dashboard</h2>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <p>Path A Progress</p>
+            <Progress value={progress.A} />
+          </div>
+          <div>
+            <p>Path B Progress</p>
+            <Progress value={progress.B} />
+          </div>
+        </div>
+        <p className="mt-2 text-sm">Stage: <b>{stage}</b></p>
+        <p className="text-sm">Badges: {badges.length ? badges.join(", ") : "None yet"}</p>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ------------------------- Mission Board -------------------------
+
+type Mission = {
+  key: string;
+  title: string;
+  scenario: string;
+  component: (props: { onWin: () => void; onError?: () => void }) => JSX.Element;
+  badge?: string;
+};
+
+function MissionBoard({ missions, path, progress, clears, onClear, onError }: {
+  missions: Mission[];
+  path: "A" | "B";
+  progress: number;
+  clears: Record<string, boolean>;
+  onClear: (path: "A" | "B", key: string, badge?: string) => void;
+  onError: () => void;
+}) {
+  const [openKey, setOpenKey] = useState<string | null>(null);
+
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+      {missions.map((m, idx) => (
+        <motion.div key={m.key} layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
+          <Card className="p-3 shadow-md hover:shadow-lg transition">
+            <CardContent className="space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-semibold">{m.title}</h3>
+                  <p className="text-gray-500 text-sm">{m.scenario}</p>
+                </div>
+                <BadgePill cleared={!!clears[m.key]} label={clears[m.key] ? "Cleared" : `${path}${idx + 1}`} />
+              </div>
+
+              <AnimatePresence initial={false}>
+                {openKey === m.key ? (
+                  <motion.div key="open" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 6 }} className="space-y-3">
+                    <EVAHint missionTitle={m.title} />
+                    <m.component
+                      onWin={() => onClear(path, m.key, m.badge)}
+                      onError={onError}
+                    />
+                    <div className="flex items-center gap-2">
+                      <Button variant="secondary" onClick={() => setOpenKey(null)}>Close</Button>
+                      {clears[m.key] && m.badge && <span className="text-xs">Unlocked: <b>{m.badge}</b></span>}
+                    </div>
+                  </motion.div>
+                ) : (
+                  <motion.div key="closed" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
+                    <Button onClick={() => setOpenKey(m.key)}> {clears[m.key] ? "Replay" : "Start Mission"} </Button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </CardContent>
+          </Card>
+        </motion.div>
+      ))}
+    </div>
+  );
+}
+
+function BadgePill({ label, cleared }: { label: string; cleared: boolean }) {
+  return (
+    <span className={`px-2 py-1 rounded-2xl text-xs ${cleared ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-600"}`}>
+      {label}
+    </span>
+  );
+}
+
+function EVAHint({ missionTitle }: { missionTitle: string }) {
+  const hints: Record<string, string> = {
+    "Foundations Brief (Quiz)": "Optimize assets (images, fonts) and cut wasteful UI to lower energy.",
+    "Audience Analyzer (Memory Match)": "Map personas to real needs — speed, accessibility, efficiency.",
+    "Prototype Builder (Drag & Drop)": "Prefer lightweight UI: text, SVGs, compressed media.",
+    "Ethical Inspector (Spot‑the‑error)": "Watch for tiny fonts, missing alt text, and dark patterns.",
+    "AI Fusion (Decision Tree)": "Balance utility with privacy and consent for trusted AI.",
+    "UX Lab (Simulation Quiz)": "Act on test feedback: simplify, clarify, iterate.",
+    "Future Forward (Pitch Builder)": "Tell a clear story: problem → solution → impact → business.",
+
+    "Strategic Setup (Canvas + Quiz)": "Align value, channels, partners, and green revenue.",
+    "AI Toolchain Designer (Matching)": "Pick the right tool for each job; prompts matter.",
+    "Design Sprint (Decision Tree)": "Follow Empathize→Define→Ideate→Prototype→Test.",
+    "Career Builder (Role‑play)": "Choose values‑aligned work; grow a credible eco‑portfolio.",
+    "Smart Systems Architect (Personalization Ethics)": "Consent + privacy by design for personalization.",
+    "Agile Pilot (Sprint Planner)": "Plan sprints and run retros to improve flow.",
+    "Capstone Pitch (Pitch Builder)": "Lead with the problem; quantify sustainability impact.",
+  };
+  return (
+    <div className="p-3 rounded-xl bg-emerald-50 text-emerald-900 text-sm">
+      <b>E.V.A.:</b> {hints[missionTitle] || "Stay focused and think sustainably."}
+    </div>
+  );
+}
+
+// --------------------- Mini‑game Components ----------------------
+
+// Utility: inline sounds
+function useSound(src: string) {
+  const ref = useRef<HTMLAudioElement | null>(null);
+  useEffect(() => { ref.current = new Audio(src); }, [src]);
+  return { play: () => { ref.current?.currentTime && (ref.current.currentTime = 0); ref.current?.play(); } };
+}
+
+// 1) Quiz (single/multi question)
+function QuizGame({ questions, onWin, onError }: { questions: QuizQ[]; onWin: () => void; onError?: () => void }) {
+  const [index, setIndex] = useState(0);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [correctCount, setCorrectCount] = useState(0);
+  const q = questions[index];
+
+  function submit() {
+    if (selected == null) return;
+    const isCorrect = q.correct === selected;
+    if (isCorrect) setCorrectCount((c) => c + 1); else onError?.();
+    if (index + 1 < questions.length) {
+      setIndex((i) => i + 1);
+      setSelected(null);
+    } else {
+      const required = Math.max(1, Math.ceil(questions.length * 0.8));
+      if (correctCount + (isCorrect ? 1 : 0) >= required) onWin();
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="text-sm text-gray-600">Question {index + 1} / {questions.length}</div>
+      <p className="font-medium">{q.text}</p>
+      <div className="grid grid-cols-1 gap-2">
+        {q.options.map((opt, i) => (
+          <Button key={i} variant={selected===i?"default":"outline"} onClick={() => setSelected(i)} className="justify-start">
+            {String.fromCharCode(65 + i)}. {opt}
+          </Button>
+        ))}
+      </div>
+      {selected!=null && (
+        <motion.div layout className={`text-sm ${selected===q.correct?"text-green-700":"text-red-700"}`}>
+          {selected===q.correct ? q.feedbackCorrect : q.feedbackWrong || "Try again or move on."}
+        </motion.div>
+      )}
+      <div className="flex gap-2">
+        <Button onClick={submit}>Submit</Button>
+      </div>
+    </div>
+  );
+}
+
+// 2) Matching (personas→needs or tool→task)
+function MatchGame({ pairs, onWin }: { pairs: { left: string; right: string }[]; onWin: () => void }) {
+  const shuffledRight = useMemo(() => shuffle(pairs.map((p) => p.right)), [pairs]);
+  const [mapping, setMapping] = useState<Record<number, string>>({});
+  const [result, setResult] = useState<string>("");
+
+  function check() {
+    const ok = pairs.every((p, i) => mapping[i] === p.right);
+    setResult(ok ? "Correct matches! Persona Cards unlocked." : "Some pairs are off. Adjust and re‑check.");
+    if (ok) onWin();
+  }
+
+  return (
+    <div className="grid gap-3">
+      {pairs.map((p, i) => (
+        <div key={i} className="grid md:grid-cols-[1fr,auto,1fr] items-center gap-2">
+          <div className="p-2 rounded border bg-white">{p.left}</div>
+          <span className="text-center">→</span>
+          <select
+            className="p-2 rounded border"
+            value={mapping[i] || ""}
+            onChange={(e) => setMapping({ ...mapping, [i]: e.target.value })}
+          >
+            <option value="" disabled>Select match</option>
+            {shuffledRight.map((r, idx) => (
+              <option key={idx} value={r}>{r}</option>
+            ))}
+          </select>
+        </div>
+      ))}
+      <Button onClick={check}>Check Matches</Button>
+      {result && <p className="text-sm text-gray-700">{result}</p>}
+    </div>
+  );
+}
+
+// 3) Drag & Drop builder with Carbon Meter + inline SVG assets
+function DragDropBuilder({ items, budget, onWin }: { items: DragItem[]; budget: number; onWin: () => void }) {
+  const [placed, setPlaced] = useState<DragItem[]>([]);
+
+  const total = placed.reduce((a, b) => a + b.impact, 0);
+  const within = total <= budget;
+
+  function onDrop(ev: React.DragEvent<HTMLDivElement>) {
+    const id = ev.dataTransfer.getData("text/plain");
+    const item = items.find((i) => i.id === id);
+    if (item && !placed.some((p) => p.id === id)) setPlaced((p) => [...p, item]);
+  }
+
+  function tryWin() {
+    if (within && placed.length > 0) onWin();
+  }
+
+  return (
+    <div className="grid md:grid-cols-2 gap-4">
+      <div>
+        <h4 className="font-semibold mb-2">Assets</h4>
+        <div className="grid gap-2">
+          {items.map((it) => (
+            <div
+              key={it.id}
+              draggable
+              onDragStart={(e) => e.dataTransfer.setData("text/plain", it.id)}
+              className={`p-2 rounded border bg-white cursor-move flex items-center justify-between ${it.impact<=10?"border-green-300":it.impact<=25?"border-yellow-300":"border-red-300"}`}
+              title={`Impact ${it.impact}`}
+            >
+              <div className="flex items-center gap-2">
+                <InlineIcon kind={it.icon || "btn"} />
+                <span>{it.label}</span>
+              </div>
+              <span className="text-xs opacity-70">{it.impact}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div>
+        <h4 className="font-semibold mb-2">Wireframe Board</h4>
+        <div
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={onDrop}
+          className="min-h-40 p-3 rounded-xl border-2 border-dashed"
+        >
+          {placed.length === 0 ? (
+            <div className="text-sm text-gray-500">Drag items here</div>
+          ) : (
+            <div className="space-y-2">
+              {/* Simple wireframe preview */}
+              <div className="rounded bg-gray-100 p-2 border flex items-center gap-2">
+                <div className="w-10 h-10 rounded bg-white border flex items-center justify-center"><InlineIcon kind="logo"/></div>
+                <div className="h-3 bg-white/80 grow rounded" />
+              </div>
+              {placed.map((p) => (
+                <div key={p.id} className="flex items-center justify-between p-2 rounded bg-gray-50 border">
+                  <div className="flex items-center gap-2"><InlineIcon kind={p.icon || "btn"}/><span>{p.label}</span></div>
+                  <span className="text-xs">impact {p.impact}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="mt-3">
+          <p>Carbon Meter: <b>{total}</b> / {budget} {within ? "✅" : "⚠️"}</p>
+          <Progress value={Math.min(100, (total / budget) * 100)} />
+        </div>
+        <Button className="mt-3" onClick={tryWin} disabled={!within || placed.length===0}>Validate Layout</Button>
+      </div>
+    </div>
+  );
+}
+
+function InlineIcon({ kind }: { kind: string }) {
+  const map: Record<string, JSX.Element> = {
+    btn: (<svg width="16" height="16" viewBox="0 0 16 16"><rect x="1" y="5" width="14" height="6" rx="3"/></svg>),
+    svg: (<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>),
+    video: (<svg width="16" height="16" viewBox="0 0 16 16"><rect x="1" y="3" width="14" height="10" rx="2"/><polygon points="7,6 11,8 7,10" fill="currentColor"/></svg>),
+    carousel: (<svg width="16" height="16" viewBox="0 0 16 16"><rect x="1" y="3" width="4" height="10"/><rect x="6" y="3" width="4" height="10"/><rect x="11" y="3" width="4" height="10"/></svg>),
+    image: (<svg width="16" height="16" viewBox="0 0 16 16"><rect x="1" y="3" width="14" height="10" rx="2"/><polyline points="2,12 6,8 9,11 12,7 15,12" fill="none" stroke="currentColor"/></svg>),
+    logo: (<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5"/></svg>),
+  };
+  return <span className="opacity-70">{map[kind] || map["btn"]}</span>;
+}
+
+// 4) Decision Tree
+function DecisionTreeGame({ steps, onWin }: { steps: DecisionStep[]; onWin: () => void }) {
+  const [i, setI] = useState(0);
+  const [score, setScore] = useState(0);
+  const s = steps[i];
+
+  function pick(opt: DecisionOption) {
+    if (opt.good) setScore((v) => v + 1);
+    if (i + 1 < steps.length) setI((v) => v + 1);
+    else onWin();
+  }
+  return (
+    <div className="space-y-2">
+      <p className="font-medium">{s.prompt}</p>
+      <div className="grid gap-2">
+        {s.options.map((o, idx) => (
+          <Button key={idx} variant="outline" className="justify-start" onClick={() => pick(o)}>
+            {o.label}
+          </Button>
+        ))}
+      </div>
+      <div className="text-xs text-gray-600">Step {i + 1}/{steps.length}. Good choices so far: {score}</div>
+    </div>
+  );
+}
+
+// 5) Spot-the-error (multi‑select quiz)
+function SpotErrorsGame({ items, onWin }: { items: { text: string; isIssue: boolean; feedback: string }[]; onWin: () => void }) {
+  const [sel, setSel] = useState<Record<number, boolean>>({});
+  const [msg, setMsg] = useState<string>("");
+  function toggle(i: number) { setSel((s) => ({ ...s, [i]: !s[i] })); }
+  function check() {
+    const ok = items.every((it, idx) => !!sel[idx] === it.isIssue);
+    setMsg(ok ? "You flagged the correct issues." : "Review selections and try again.");
+    if (ok) onWin();
+  }
+  return (
+    <div className="space-y-2">
+      {items.map((it, idx) => (
+        <label key={idx} className="flex items-start gap-2 p-2 rounded border bg-white">
+          <input type="checkbox" checked={!!sel[idx]} onChange={() => toggle(idx)} />
+          <div>
+            <div className="font-medium">{it.text}</div>
+            <div className="text-xs text-gray-600">{it.feedback}</div>
+          </div>
+        </label>
+      ))}
+      <Button onClick={check}>Validate</Button>
+      {msg && <p className="text-sm">{msg}</p>}
+    </div>
+  );
+}
+
+// 6) Sequence ordering (drag slides into order)
+function SequenceOrderGame({ items, onWin }: { items: string[]; onWin: () => void }) {
+  const [seq, setSeq] = useState(items.map((t, i) => ({ id: String(i), t })));
+  const [dragId, setDragId] = useState<string | null>(null);
+
+  function handleDrop(targetId: string) {
+    if (!dragId || dragId === targetId) return;
+    const a = seq.findIndex((x) => x.id === dragId);
+    const b = seq.findIndex((x) => x.id === targetId);
+    const next = [...seq];
+    const [m] = next.splice(a, 1);
+    next.splice(b, 0, m);
+    setSeq(next);
+  }
+
+  function check() {
+    const ok = seq.every((s, i) => Number(s.id) === i);
+    if (ok) onWin();
+  }
+
+  return (
+    <div className="space-y-2">
+      <p className="text-sm text-gray-600">Drag to reorder into the correct pitch flow.</p>
+      <ul className="space-y-2">
+        {seq.map((s) => (
+          <li
+            key={s.id}
+            draggable
+            onDragStart={() => setDragId(s.id)}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={() => handleDrop(s.id)}
+            className="p-2 rounded border bg-white cursor-move"
+          >
+            {s.t}
+          </li>
+        ))}
+      </ul>
+      <Button onClick={check}>Validate Order</Button>
+    </div>
+  );
+}
+
+// 7) Role‑play choice (career / offers)
+function RolePlayChoice({ offers, question, onWin }: { offers: { label: string; good: boolean; note: string }[]; question: string; onWin: () => void }) {
+  const [picked, setPicked] = useState<number | null>(null);
+  const [msg, setMsg] = useState<string>("");
+  function submit() {
+    if (picked == null) return;
+    const ok = offers[picked].good;
+    setMsg(ok ? "Values‑aligned choice!" : "That hurts reputation/sustainability.");
+    if (ok) onWin();
+  }
+  return (
+    <div className="space-y-2">
+      <p className="font-medium">{question}</p>
+      <div className="grid gap-2">
+        {offers.map((o, i) => (
+          <Button key={i} variant={picked===i?"default":"outline"} className="justify-start" onClick={() => setPicked(i)}>
+            {o.label}
+          </Button>
+        ))}
+      </div>
+      {picked!=null && <p className="text-xs text-gray-600">{offers[picked].note}</p>}
+      <Button onClick={submit}>Submit</Button>
+      {msg && <p className="text-sm">{msg}</p>}
+    </div>
+  );
+}
+
+// 8) Kanban / Sprint planner
+function KanbanPlanner({ onWin }: { onWin: () => void }) {
+  const columns = ["Backlog", "Week 1", "Week 2"] as const;
+  const [state, setState] = useState<Record<string, string>>({ Research: "Backlog", Prototype: "Backlog", Test: "Backlog", Review: "Backlog" });
+  const tasks = Object.keys(state);
+
+  function move(task: string, col: typeof columns[number]) { setState((s) => ({ ...s, [task]: col })); }
+  function check() {
+    const ok = state["Research"] === "Week 1" && state["Prototype"] === "Week 1" && state["Test"] === "Week 2" && state["Review"] === "Week 2";
+    if (ok) onWin();
+  }
+
+  return (
+    <div className="grid md:grid-cols-2 gap-4">
+      <div className="space-y-2">
+        <p className="text-sm">Drag tasks to the correct sprint week.</p>
+        <ul className="space-y-2">
+          {tasks.map((t) => (
+            <li key={t} draggable onDragStart={(e) => e.dataTransfer.setData("text/plain", t)} className="p-2 rounded border bg-white cursor-move flex items-center justify-between">
+              <span>{t}</span>
+              <span className="text-xs opacity-70">{state[t]}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div className="grid grid-cols-3 gap-2">
+        {columns.map((c) => (
+          <div key={c} className="p-2 rounded-xl border-2 border-dashed min-h-32" onDragOver={(e)=>e.preventDefault()} onDrop={(e)=>{const task=e.dataTransfer.getData("text/plain"); move(task, c);}}>
+            <h4 className="font-semibold mb-2">{c}</h4>
+            {tasks.filter((t)=>state[t]===c).map((t)=>(
+              <div key={t} className="p-2 rounded border bg-gray-50 mb-2">{t}</div>
+            ))}
+          </div>
+        ))}
+      </div>
+      <Button onClick={check}>Validate Sprint Plan</Button>
+    </div>
+  );
+}
+
+// --------------------- Mission Data Builders ---------------------
+
+type QuizQ = { text: string; options: string[]; correct: number; feedbackCorrect?: string; feedbackWrong?: string };
+
+type DragItem = { id: string; label: string; impact: number; icon?: string };
+
+type DecisionOption = { label: string; good?: boolean };
+
+type DecisionStep = { prompt: string; options: DecisionOption[] };
+
+function buildMissionsA({ sWin, sError }: any): Mission[] {
+  // A1: Foundations Brief (Quiz)
+  const A1: Mission = {
+    key: "A1",
+    title: "Foundations Brief (Quiz)",
+    scenario: "Pitch for a Green Innovation Grant. Answer sustainability questions to qualify.",
+    badge: "A1 Foundations Badge",
+    component: ({ onWin }) => (
+      <QuizGame
+        onWin={onWin}
+        onError={() => sError.play()}
+        questions={[
+          { text: "Which design choice reduces a website’s energy consumption?", options: ["Using autoplay video on homepage", "Optimized compressed images", "Infinite scrolling animations", "Autoplay background music"], correct: 1, feedbackCorrect: "Optimizing images reduces file size → lower carbon footprint.", feedbackWrong: "Hint: smaller files, faster loads, less energy." },
+          { text: "What is a ‘dark pattern’ in UX?", options: ["A stylish black theme", "A UI trick that manipulates users", "A sustainability dashboard", "A low-contrast accessibility mode"], correct: 1, feedbackCorrect: "Dark patterns manipulate users to take unwanted actions." },
+          { text: "Which principle best aligns with sustainable UX?", options: ["Prioritizing flashy visuals", "Reducing data transfer", "Adding many pop-ups", "Maximizing screen time"], correct: 1, feedbackCorrect: "Lower data transfer → lower energy use." },
+        ]}
+      />
+    ),
+  };
+
+  // A2: Audience Analyzer (Matching)
+  const A2: Mission = {
+    key: "A2",
+    title: "Audience Analyzer (Memory Match)",
+    scenario: "Match personas with needs to unlock Persona Cards.",
+    badge: "A2 Researcher Badge",
+    component: ({ onWin }) => (
+      <MatchGame onWin={onWin} pairs={[
+        { left: "Persona: Student commuter", right: "Fast-loading mobile design" },
+        { left: "Persona: Freelance designer", right: "Affordable tools with offline mode" },
+        { left: "Persona: Media producer", right: "Efficient handling of large files" },
+        { left: "Persona: Senior user", right: "Accessible, large-font interface" },
+      ]} />
+    ),
+  };
+
+  // A3: Prototype Builder (Drag & Drop / Carbon Meter)
+  const A3: Mission = {
+    key: "A3",
+    title: "Prototype Builder (Drag & Drop)",
+    scenario: "Assemble a low‑carbon booking app wireframe; keep Carbon Meter ≤ 50%.",
+    badge: "A3 Low‑Carbon Prototyper",
+    component: ({ onWin }) => (
+      <DragDropBuilder
+        onWin={onWin}
+        budget={50}
+        items={[
+          { id: "btn", label: "Text‑only button", impact: 5, icon: "btn" },
+          { id: "svg", label: "SVG icon", impact: 5, icon: "svg" },
+          { id: "video", label: "4K autoplay video background", impact: 40, icon: "video" },
+          { id: "carousel", label: "Heavy animation carousel", impact: 35, icon: "carousel" },
+          { id: "banner", label: "Compressed banner image", impact: 20, icon: "image" },
+        ]}
+      />
+    ),
+  };
+
+  // A4: Ethical Inspector (Spot‑the‑error)
+  const A4: Mission = {
+    key: "A4",
+    title: "Ethical Inspector (Spot‑the‑error)",
+    scenario: "Review a mock UI for accessibility + ethics issues.",
+    badge: "A4 Ethics Inspector",
+    component: ({ onWin }) => (
+      <SpotErrorsGame
+        onWin={onWin}
+        items={[
+          { text: "High‑contrast button", isIssue: false, feedback: "Good for accessibility." },
+          { text: "Text size: 8px (no alt text)", isIssue: true, feedback: "Tiny text + missing alt = inaccessible." },
+          { text: "Alternative text on images", isIssue: false, feedback: "Correct practice." },
+          { text: "Keyboard navigation available", isIssue: false, feedback: "Correct practice." },
+          { text: "Hidden unsubscribe link", isIssue: true, feedback: "Dark pattern: hard to opt‑out." },
+        ]}
+      />
+    ),
+  };
+
+  // A5: AI Fusion (Decision Tree)
+  const A5: Mission = {
+    key: "A5",
+    title: "AI Fusion (Decision Tree)",
+    scenario: "Integrate AI features while balancing trust, privacy, and sustainability.",
+    badge: "Trusted Innovator Badge",
+    component: ({ onWin }) => (
+      <DecisionTreeGame onWin={onWin} steps={[
+        { prompt: "Choose support method:", options: [ { label: "AI chatbot for FAQs", good: true }, { label: "Manual FAQ only" } ] },
+        { prompt: "Personalization level:", options: [ { label: "Personalized feed (data heavy)" }, { label: "Minimal product feed", good: true } ] },
+        { prompt: "Data policy:", options: [ { label: "Collect broad user data" }, { label: "Minimal consent‑based data", good: true } ] },
+      ]} />
+    ),
+  };
+
+  // A6: UX Lab (Simulation Quiz)
+  const A6: Mission = {
+    key: "A6",
+    title: "UX Lab (Simulation Quiz)",
+    scenario: "Fix issues surfaced during usability testing.",
+    badge: "A6 Usability Champion",
+    component: ({ onWin }) => (
+      <QuizGame onWin={onWin} onError={() => sError.play()} questions={[
+        { text: "Checkout takes too long. Best fix?", options: ["Add more animations", "Simplify form fields", "Hide checkout behind login", "Ignore feedback"], correct: 1, feedbackCorrect: "Reducing fields speeds checkout." },
+        { text: "Buttons are unclear. Best solution?", options: ["Increase contrast", "Remove buttons", "Add more pop‑ups", "Make them smaller"], correct: 0, feedbackCorrect: "Accessible, high‑contrast buttons improve clarity." },
+      ]} />
+    ),
+  };
+
+  // A7: Future Forward (Pitch Builder)
+  const A7: Mission = {
+    key: "A7",
+    title: "Future Forward (Pitch Builder)",
+    scenario: "Order slides to craft a clear eco‑startup pitch.",
+    badge: "Green Visionary Badge",
+    component: ({ onWin }) => (
+      <SequenceOrderGame onWin={onWin} items={[
+        "Problem (e.g., High carbon cost of streaming)",
+        "Solution (Eco‑optimized platform)",
+        "UX Mockup (wireframes)",
+        "Sustainability Impact (metrics)",
+        "Business Model (freemium, green premium)",
+      ]} />
+    ),
+  };
+
+  return [A1, A2, A3, A4, A5, A6, A7];
+}
+
+function buildMissionsB({ sWin, sError }: any): Mission[] {
+  const B1: Mission = {
+    key: "B1",
+    title: "Strategic Setup (Canvas + Quiz)",
+    scenario: "Draft a Business Model Canvas aligned with green strategy.",
+    badge: "Strategist Badge",
+    component: ({ onWin }) => (
+      <div className="space-y-4">
+        <MatchGame onWin={() => {}} pairs={[
+          { left: "Value Proposition", right: "Sustainable, low‑carbon streaming service" },
+          { left: "Revenue Streams", right: "Freemium + Green Premium subscription" },
+          { left: "Key Partners", right: "Renewable energy hosting provider" },
+          { left: "Channels", right: "Mobile app + community events" },
+        ]} />
+        <QuizGame onWin={onWin} onError={() => sError.play()} questions={[{ text: "Which model reduces environmental impact most?", options: ["Printing physical DVDs", "Cloud storage with renewable hosting", "High‑res video servers w/o optimization", "Paper newsletters"], correct: 1, feedbackCorrect: "Renewable hosting reduces footprint." }]} />
+      </div>
+    ),
+  };
+
+  const B2: Mission = {
+    key: "B2",
+    title: "AI Toolchain Designer (Matching)",
+    scenario: "Pick the right tools for a 48h sprint.",
+    badge: "AI Innovator Badge",
+    component: ({ onWin }) => (
+      <div className="space-y-4">
+        <MatchGame onWin={onWin} pairs={[
+          { left: "Persona generation", right: "ChatGPT" },
+          { left: "Rapid wireframes", right: "Uizard" },
+          { left: "No‑code landing page", right: "Webflow" },
+          { left: "A/B testing feedback", right: "Maze" },
+        ]} />
+        <QuizGame onWin={() => {}} onError={() => sError.play()} questions={[{ text: "Why is prompt engineering important?", options: ["To make AI respond accurately", "To save file storage", "To improve image resolution", "To block AI mistakes"], correct: 0, feedbackCorrect: "Good prompts guide useful output." }]} />
+      </div>
+    ),
+  };
+
+  const B3: Mission = {
+    key: "B3",
+    title: "Design Sprint (Decision Tree)",
+    scenario: "Choose the correct Design Thinking order for an eco‑accessibility tool.",
+    badge: "Design Thinker Badge",
+    component: ({ onWin }) => (
+      <DecisionTreeGame onWin={onWin} steps={[
+        { prompt: "First step?", options: [ { label: "Empathize (interview users)", good: true }, { label: "Prototype" } ] },
+        { prompt: "Next step?", options: [ { label: "Define problem", good: true }, { label: "Test" } ] },
+        { prompt: "Then?", options: [ { label: "Ideate solutions", good: true }, { label: "Launch" } ] },
+        { prompt: "Then?", options: [ { label: "Prototype (no‑code)", good: true }, { label: "Ignore feedback" } ] },
+        { prompt: "Finally?", options: [ { label: "Test with users", good: true }, { label: "Add ads" } ] },
+      ]} />
+    ),
+  };
+
+  const B4: Mission = {
+    key: "B4",
+    title: "Career Builder (Role‑play)",
+    scenario: "Choose offers and build a values‑aligned portfolio.",
+    badge: "Career Builder Badge",
+    component: ({ onWin }) => (
+      <div className="space-y-4">
+        <RolePlayChoice onWin={onWin} question="Which offer do you choose?" offers={[
+          { label: "High‑pay unsustainable oil company", good: false, note: "Reputation impact and misaligned values." },
+          { label: "Medium‑pay nonprofit for climate awareness", good: true, note: "Aligned with sustainability; builds reputation." },
+          { label: "Low‑pay unethical gambling app", good: false, note: "Ethical concerns." },
+        ]} />
+        <QuizGame onWin={() => {}} onError={() => sError.play()} questions={[{ text: "Safest way to attract clients?", options: ["Eco‑project portfolio", "Accept all jobs", "Work only for friends", "Skip contracts"], correct: 0, feedbackCorrect: "A strong, values‑driven portfolio builds credibility." }]} />
+      </div>
+    ),
+  };
+
+  const B5: Mission = {
+    key: "B5",
+    title: "Smart Systems Architect (Personalization Ethics)",
+    scenario: "Assemble a safe personalization workflow and answer an ethics question.",
+    badge: "Ethics Guardian Badge",
+    component: ({ onWin }) => (
+      <div className="space-y-4">
+        <MatchGame onWin={() => {}} pairs={[
+          { left: "User Profile", right: "Input to recommender" },
+          { left: "Consent Form", right: "Governs data use" },
+          { left: "AI Recommender", right: "Generates suggestions" },
+          { left: "Personalized Feed", right: "Delivers content" },
+        ]} />
+        <QuizGame onWin={onWin} onError={() => sError.play()} questions={[{ text: "Biggest ethical risk of hyper‑personalisation?", options: ["Slower app", "User data privacy violations", "More ads", "Higher design costs"], correct: 1, feedbackCorrect: "Balance relevance with data ethics." }]} />
+      </div>
+    ),
+  };
+
+  const B6: Mission = {
+    key: "B6",
+    title: "Agile Pilot (Sprint Planner)",
+    scenario: "Organize a 2‑week sprint for a green app.",
+    badge: "Agile Pilot Badge",
+    component: ({ onWin }) => (
+      <div className="space-y-4">
+        <KanbanPlanner onWin={onWin} />
+        <QuizGame onWin={() => {}} onError={() => sError.play()} questions={[{ text: "What’s a Sprint Retrospective?", options: ["Looking back at what worked & what didn’t", "Designing new icons", "Brainstorming only", "Writing contracts"], correct: 0, feedbackCorrect: "Retros improve future efficiency." }]} />
+      </div>
+    ),
+  };
+
+  const B7: Mission = {
+    key: "B7",
+    title: "Capstone Pitch (Pitch Builder)",
+    scenario: "Sequence your final pitch and answer a core question.",
+    badge: "Green Entrepreneur Badge",
+    component: ({ onWin }) => (
+      <div className="space-y-4">
+        <SequenceOrderGame onWin={() => {}} items={["Problem Statement", "Solution / Prototype", "Market & Users", "Sustainability Impact", "Business Model"]} />
+        <QuizGame onWin={onWin} onError={() => sError.play()} questions={[{ text: "Which element must ALWAYS be in a pitch?", options: ["The problem it solves", "Company logo only", "Random animations", "Long technical code"], correct: 0, feedbackCorrect: "Investors need the problem first." }]} />
+      </div>
+    ),
+  };
+
+  return [B1, B2, B3, B4, B5, B6, B7];
+}
+
+// ----------------------------- Results ----------------------------
+
+function ResultsPanel({ visible, playerName, setPlayerName, badges, progress, allDone, onExport }:
+  { visible: boolean; playerName: string; setPlayerName: (v: string) => void; badges: string[]; progress: {A:number;B:number}; allDone: boolean; onExport: () => void }) {
+  if (!visible) return null;
+  const pct = Math.round((progress.A + progress.B) / 2);
+  return (
+    <Card className="mt-4">
+      <CardContent className="space-y-3 p-4">
+        <h2 className="font-semibold text-lg">Results</h2>
+        <div className="grid md:grid-cols-3 gap-3 text-sm">
+          <div>
+            <div>Path A</div>
+            <Progress value={progress.A} />
+          </div>
+          <div>
+            <div>Path B</div>
+            <Progress value={progress.B} />
+          </div>
+          <div>
+            <div>Overall</div>
+            <Progress value={pct} />
+          </div>
+        </div>
+        <div className="text-sm">Badges ({badges.length}): {badges.length ? badges.join(", ") : "—"}</div>
+        <div className="grid md:grid-cols-[1fr,auto] gap-2 items-end">
+          <div>
+            <label className="text-xs text-gray-600">Name for certificate</label>
+            <Input value={playerName} onChange={(e) => setPlayerName(e.target.value)} placeholder="Type your full name" />
+          </div>
+          <Button disabled={!allDone || !playerName.trim()} onClick={onExport}>
+            Export Certificate (PDF)
+          </Button>
+        </div>
+        {!allDone && <div className="text-xs text-gray-500">Finish all missions in both paths to enable certificate export.</div>}
+      </CardContent>
+    </Card>
+  );
+}
+
+function exportCertificate({ playerName, badges, dateStr }: { playerName: string; badges: string[]; dateStr: string }) {
+  const doc = new jsPDF({ unit: "pt", format: "a4" });
+  const width = doc.internal.pageSize.getWidth();
+  const center = (t: string, y: number, size = 14, bold = false) => {
+    doc.setFont("helvetica", bold ? "bold" : "normal");
+    doc.setFontSize(size);
+    const tw = doc.getTextWidth(t);
+    doc.text(t, (width - tw) / 2, y);
+  };
+  // frame
+  doc.setDrawColor(46, 125, 50);
+  doc.setLineWidth(3);
+  doc.rect(24, 24, width - 48, 794 - 48);
+
+  center("CREATIVEinGREEN Changemaker Certificate", 140, 22, true);
+  center(`Awarded to`, 190, 12);
+  center(playerName, 220, 20, true);
+  center("for completing both learning paths and demonstrating", 260, 12);
+  center("sustainable UX/UI and creative entrepreneurship excellence.", 280, 12);
+
+  doc.setFontSize(12);
+  doc.text("Badges earned:", 70, 340);
+  const badgeLines = chunk(badges, 3).map((row) => row.join("   •   "));
+  let y = 360;
+  badgeLines.forEach((line) => { doc.text(line || "—", 70, y); y += 20; });
+
+  center(`Date: ${dateStr}`, 680);
+  center("GreenSpark Studios · CREATIVEinGREEN", 710, 10);
+
+  doc.save("CREATIVEinGREEN_Certificate.pdf");
+}
+
+function chunk<T>(arr: T[], n: number): T[][] { const out: T[][] = []; for (let i=0;i<arr.length;i+=n) out.push(arr.slice(i, i+n)); return out; }
+
+// ----------------------------- Utils -----------------------------
+
+function shuffle<T>(arr: T[]): T[] { const a = [...arr]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+// base64 beep tones (very small)
+const WIN_BEEP = "data:audio/mp3;base64,//uQZAAAAAAAAAAAAAAAAAAAAAAAWGluZwAAAA8AAAACAAACcQCA..."; // shortened placeholder
+const CLICK_BEEP = "data:audio/mp3;base64,//uQZAAAAAAAAAAAAAAAAAAAAAAAWGluZwAAAA8AAAACAAACcQCB...";
+const ERROR_BEEP = "data:audio/mp3;base64,//uQZAAAAAAAAAAAAAAAAAAAAAAAWGluZwAAAA8AAAACAAACcQCC...";
